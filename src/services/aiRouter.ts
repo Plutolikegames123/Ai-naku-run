@@ -358,10 +358,12 @@ async function runSingleProvider(
     }
 
     case 'gemini': {
+      const userGeminiKey = apiKeys.gemini.trim();
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (apiKeys.gemini.trim()) {
-        headers['x-gemini-key'] = apiKeys.gemini.trim();
+      if (userGeminiKey) {
+        headers['x-gemini-key'] = userGeminiKey;
       }
+
       const res = await fetch('/api/gemini/stream', {
         method: 'POST',
         headers,
@@ -371,7 +373,65 @@ async function runSingleProvider(
           systemInstruction,
         }),
         signal,
-      });
+      }).catch(() => null);
+
+      // Static hosting fallback (e.g. GitHub Pages) when Express backend isn't running
+      if ((!res || res.status === 404 || res.status === 405) && userGeminiKey) {
+        const restUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          modelOption.id
+        )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(userGeminiKey)}`;
+        const restBody: Record<string, unknown> = {
+          contents: messages.map((m) => ({
+            role: m.role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: m.content }],
+          })),
+        };
+        if (systemInstruction) {
+          restBody.systemInstruction = { parts: [{ text: systemInstruction }] };
+        }
+        const restRes = await fetch(restUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(restBody),
+          signal,
+        });
+        if (!restRes.ok) {
+          const errTxt = await restRes.text().catch(() => restRes.statusText);
+          throw new Error(`Gemini REST error (${restRes.status}): ${errTxt.slice(0, 200)}`);
+        }
+        const restReader = restRes.body?.getReader();
+        if (!restReader) throw new Error('Gemini stream unavailable');
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let fullText = '';
+        while (true) {
+          const { value, done } = await restReader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) continue;
+            const payload = trimmed.slice(5).trim();
+            try {
+              const parsed = JSON.parse(payload);
+              const tok = parsed?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+              if (tok) {
+                fullText += tok;
+                onToken(tok);
+              }
+            } catch {
+              // ignore split JSON chunks
+            }
+          }
+        }
+        return fullText;
+      }
+
+      if (!res) {
+        throw new Error('Backend Gemini proxy unreachable. Add a personal Gemini key in API Key Manager or switch to Puter.js.');
+      }
 
       if (!res.ok) {
         const payload = await res.json().catch(() => ({ error: res.statusText }));
