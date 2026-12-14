@@ -1,4 +1,5 @@
 export type ProviderId =
+  | 'pollinations'
   | 'puter'
   | 'openrouter'
   | 'groq'

@@ -12,7 +12,7 @@ const LS_API_KEYS = 'neon_studio_api_keys_v1';
 const LS_GITHUB_AUTH = 'neon_studio_github_auth_v1';
 
 export const DEFAULT_SETTINGS: StudioSettings = {
-  activeModelId: 'claude-sonnet-4',
+  activeModelId: 'pollinations-openai-fast',
   autoFailover: true,
   autoFixErrors: false,
   ollamaUrl: 'http://localhost:11434',
@@ -130,7 +130,16 @@ export function loadSettings(): StudioSettings {
   try {
     const raw = localStorage.getItem(LS_SETTINGS);
     if (raw) {
-      return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      const parsed = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } as StudioSettings;
+      const migrated = localStorage.getItem('neon_studio_migrated_pollinations_v1');
+      if (!migrated) {
+        localStorage.setItem('neon_studio_migrated_pollinations_v1', '1');
+        if (parsed.activeModelId === 'claude-sonnet-4') {
+          parsed.activeModelId = 'pollinations-openai-fast';
+          saveSettings(parsed);
+        }
+      }
+      return parsed;
     }
   } catch {
     // ignore

@@ -261,9 +261,9 @@ export function ExploreViews({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-[#1e1f20] border border-[#3c4043] rounded-xl p-4 space-y-1">
-              <div className="text-xs font-semibold text-white">Zero-Key Cloud Builder</div>
+              <div className="text-xs font-semibold text-white">Zero-Key Unlimited Cloud</div>
               <p className="text-[11px] text-[#9aa0a6]">
-                Puter.js unlimited streaming ready for React, Canvas 2D, and Three.js apps.
+                Pollinations Free (GPT-6 Luna) streams unlimited apps & 2D/3D games with zero login or tokens.
               </p>
             </div>
             <div className="bg-[#1e1f20] border border-[#3c4043] rounded-xl p-4 space-y-1">
@@ -362,9 +362,9 @@ export function ExploreViews({
 
         <div className="space-y-4">
           <div className="bg-[#1e1f20] border border-[#3c4043] rounded-2xl p-5 space-y-2">
-            <h2 className="text-sm font-semibold text-white">Online Free Models (Zero Setup)</h2>
+            <h2 className="text-sm font-semibold text-white">Online Free & Unlimited Model (Zero Setup)</h2>
             <p className="text-xs text-[#c4c7c5] leading-relaxed">
-              By default, NEON Studio loads <code className="font-mono text-[#8ab4f8]">Puter.js</code> dynamically so you can stream responses from Claude Sonnet 4, Gemini 2.5 Pro, GPT-4o, DeepSeek V3/R1, and Qwen 2.5 Coder 32B without managing API keys. You can also add optional OpenRouter, Groq, Cerebras, or personal Gemini keys in the API Key Manager.
+              By default, NEON Studio connects to <code className="font-mono text-[#8ab4f8]">Pollinations.ai</code> (<code className="font-mono text-[#8ab4f8]">GPT-6 Luna / openai-fast</code>) with zero API keys, zero sign-in, and unlimited anonymous streaming. You can also optionally switch to Puter.js (requires Puter account), OpenRouter, Groq, Cerebras, or personal Gemini keys in Settings.
             </p>
           </div>
 

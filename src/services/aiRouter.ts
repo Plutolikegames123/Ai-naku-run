@@ -151,30 +151,48 @@ class WebLLMManager {
   }
 
   public async loadModel(modelId: string): Promise<any> {
-    if (this.engine && this.status.loadedModelId === modelId) {
+    if (this.engine && (this.status.loadedModelId === modelId || this.status.loadedModelId === modelId.replace('-q4f16_1-MLC', '-q4f32_1-MLC'))) {
       return this.engine;
     }
     if (!this.status.supported) {
-      throw new Error('WebGPU is not supported in this browser. Use Chrome/Edge 113+ with hardware acceleration, or switch to Ollama / Online models.');
+      throw new Error('WebGPU is not supported in this browser. Use Chrome/Edge 113+ with hardware acceleration, or switch to Ollama / Pollinations Free.');
     }
 
     this.emit({
       loading: true,
       progress: 1,
-      progressText: `Loading WebLLM runtime for ${modelId}...`,
+      progressText: `Checking WebGPU hardware capabilities...`,
       error: null,
     });
 
     try {
+      const gpu = (navigator as unknown as { gpu?: { requestAdapter: () => Promise<{ features?: { has: (f: string) => boolean } } | null> } }).gpu;
+      const adapter = gpu ? await gpu.requestAdapter() : null;
+      if (!adapter) {
+        throw new Error('No WebGPU GPU adapter found on this device. Enable hardware acceleration in browser flags or use Ollama / Online Free AI.');
+      }
+
+      const supportsF16 = Boolean(adapter.features?.has('shader-f16'));
+      const resolvedModelId =
+        !supportsF16 && modelId.includes('-q4f16_1-MLC')
+          ? modelId.replace('-q4f16_1-MLC', '-q4f32_1-MLC')
+          : modelId;
+
+      this.emit({
+        loading: true,
+        progress: 3,
+        progressText: `Loading WebLLM runtime for ${resolvedModelId}...`,
+      });
+
       const webllmUrl: string = 'https://esm.run/@mlc-ai/web-llm';
       const webllm = await import(/* @vite-ignore */ webllmUrl);
-      const engine = await webllm.CreateMLCEngine(modelId, {
+      const engine = await webllm.CreateMLCEngine(resolvedModelId, {
         initProgressCallback: (report: { progress: number; text: string }) => {
-          const pct = Math.max(1, Math.min(100, Math.round((report.progress || 0) * 100)));
+          const pct = Math.max(3, Math.min(100, Math.round((report.progress || 0) * 100)));
           this.emit({
             loading: true,
             progress: pct,
-            progressText: report.text || `Downloading model weights (${pct}%)...`,
+            progressText: report.text || `Downloading weights (${pct}%)...`,
           });
         },
       });
@@ -183,7 +201,7 @@ class WebLLMManager {
       this.emit({
         loading: false,
         progress: 100,
-        progressText: 'Model ready in browser IndexedDB',
+        progressText: `Model ready offline (${resolvedModelId})`,
         loadedModelId: modelId,
       });
       return engine;
@@ -276,6 +294,72 @@ async function runSingleProvider(
   ];
 
   switch (modelOption.provider) {
+    case 'pollinations': {
+      // Zero-key, zero-login, CORS-friendly anonymous public endpoint
+      const res = await fetch('https://text.pollinations.ai/openai', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'openai-fast',
+          messages: fullMessages,
+          stream: true,
+          seed: Math.floor(Math.random() * 1000000),
+        }),
+        signal,
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`Pollinations error (${res.status}): ${errText.slice(0, 220) || res.statusText}`);
+      }
+
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json') && !contentType.includes('event-stream')) {
+        const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+        const txt = data?.choices?.[0]?.message?.content || '';
+        if (txt) onToken(txt);
+        return txt;
+      }
+
+      const reader = res.body?.getReader();
+      if (!reader) throw new Error('Pollinations stream unavailable');
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let fullText = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          const payload = trimmed.slice(5).trim();
+          if (payload === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(payload);
+            const delta = parsed?.choices?.[0]?.delta?.content;
+            if (typeof delta === 'string' && delta.length > 0) {
+              fullText += delta;
+              onToken(delta);
+            }
+          } catch {
+            // ignore split JSON chunk
+          }
+        }
+      }
+
+      if (!fullText.trim()) {
+        throw new Error('Empty response from Pollinations AI');
+      }
+      return fullText;
+    }
+
     case 'puter': {
       await loadPuterSdk();
       if (!window.puter?.ai?.chat) {
@@ -311,7 +395,7 @@ async function runSingleProvider(
 
     case 'openrouter': {
       if (!apiKeys.openrouter.trim()) {
-        throw new Error('OpenRouter API key missing. Add it in API Key Manager or switch to Puter.js.');
+        throw new Error('OpenRouter API key missing. Add it in API Key Manager or switch to Pollinations Free (GPT-6 Luna).');
       }
       return streamOpenAICompatible(
         'https://openrouter.ai/api/v1/chat/completions',
@@ -430,7 +514,7 @@ async function runSingleProvider(
       }
 
       if (!res) {
-        throw new Error('Backend Gemini proxy unreachable. Add a personal Gemini key in API Key Manager or switch to Puter.js.');
+        throw new Error('Backend Gemini proxy unreachable. Add a personal Gemini key in API Key Manager or switch to Pollinations Free (GPT-6 Luna).');
       }
 
       if (!res.ok) {
@@ -475,11 +559,27 @@ async function runSingleProvider(
 
     case 'ollama': {
       const cleanBase = settings.ollamaUrl.replace(/\/+$/, '');
+      let targetModel = modelOption.id;
+      try {
+        const tagsRes = await scanOllamaModels(cleanBase);
+        if (tagsRes.online && tagsRes.models.length > 0) {
+          const exact = tagsRes.models.find((m) => m === modelOption.id);
+          const prefixMatch = tagsRes.models.find((m) =>
+            m.startsWith(modelOption.id.split(':')[0])
+          );
+          if (!exact && prefixMatch) {
+            targetModel = prefixMatch;
+          }
+        }
+      } catch {
+        // continue with requested model ID
+      }
+
       const res = await fetch(`${cleanBase}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: modelOption.id,
+          model: targetModel,
           messages: fullMessages,
           stream: true,
         }),
@@ -556,13 +656,13 @@ export async function streamChat({
 
   if (settings.autoFailover) {
     const fallbackOrder = [
-      'claude-sonnet-4',
-      'google/gemini-2.5-pro',
-      'gpt-4o',
+      'pollinations-openai-fast',
       'gemini-2.5-flash',
-      'deepseek-chat',
       'qwen2.5-coder:14b',
+      'qwen2.5-coder:7b',
+      'Qwen2.5-Coder-3B-Instruct-q4f16_1-MLC',
       'Qwen2.5-Coder-7B-Instruct-q4f16_1-MLC',
+      'claude-sonnet-4',
     ];
     for (const id of fallbackOrder) {
       if (id !== modelOption.id) {

@@ -18,6 +18,8 @@ import {
   EyeOff,
   Search,
   ExternalLink,
+  Play,
+  Loader2,
 } from 'lucide-react';
 import {
   ApiKeys,
@@ -28,7 +30,7 @@ import {
   StudioSettings,
 } from '../types/studio';
 import { DEFAULT_SYSTEM_INSTRUCTION, FRAMEWORK_OPTIONS, MODEL_CATALOG } from '../data/models';
-import { OllamaScanResult, WebLLMStatus } from '../services/aiRouter';
+import { OllamaScanResult, WebLLMStatus, streamChat } from '../services/aiRouter';
 import { buildSandboxHtml } from '../services/sandboxBuilder';
 
 /* 1. ADVANCED SETTINGS MODAL */
@@ -72,8 +74,11 @@ export function AdvancedSettingsModal({
   const filteredModels = MODEL_CATALOG.filter((m) => m.category === tab);
 
   const getModelStatusDot = (m: ModelOption): { color: string; label: string } => {
+    if (m.provider === 'pollinations') {
+      return { color: 'bg-emerald-400', label: 'Unlimited · Zero Key' };
+    }
     if (m.provider === 'puter') {
-      return { color: 'bg-emerald-400', label: 'Ready · Zero Key' };
+      return { color: 'bg-sky-400', label: 'Puter Account' };
     }
     if (m.provider === 'gemini') {
       const ok = Boolean(apiKeys.gemini.trim() || hasServerGeminiKey);
@@ -294,10 +299,10 @@ export function AdvancedSettingsModal({
             <div className="space-y-0.5">
               <div className="flex items-center gap-2 text-xs font-medium text-white">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                <span>Free requests · Hybrid Runtime</span>
+                <span>Free & Unlimited · Hybrid Runtime</span>
               </div>
               <p className="text-[11px] text-[#9aa0a6]">
-                Puter.js online models work immediately; configure optional API keys or local models below.
+                Pollinations Free (GPT-6 Luna) works unlimited with zero tokens or login; switch to Ollama or WebGPU anytime for 100% offline coding.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -376,7 +381,7 @@ export function ApiKeyManagerModal({
           <div>
             <h2 className="font-display text-base font-semibold text-white">API Key Manager</h2>
             <p className="text-xs text-[#9aa0a6]">
-              Keys are stored locally in your browser. Puter.js models work with zero keys.
+              Keys are stored locally in your browser. Pollinations Free (GPT-6 Luna) works unlimited with zero keys.
             </p>
           </div>
           <button
@@ -459,6 +464,12 @@ export function LocalModelManagerModal({
   onSelectModel,
 }: LocalModelManagerModalProps) {
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+  const [testingModelId, setTestingModelId] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<{
+    modelId: string;
+    ok: boolean;
+    message: string;
+  } | null>(null);
 
   if (!open) return null;
 
@@ -469,6 +480,52 @@ export function LocalModelManagerModal({
     navigator.clipboard.writeText(cmd).catch(() => {});
     setCopiedCmd(cmd);
     setTimeout(() => setCopiedCmd(null), 1500);
+  };
+
+  const runOfflineTest = async (model: ModelOption) => {
+    setTestingModelId(model.id);
+    setTestResult({
+      modelId: model.id,
+      ok: true,
+      message:
+        model.provider === 'webllm'
+          ? 'Initializing WebGPU offline engine and running prompt test...'
+          : `Testing local Ollama inference (${model.id})...`,
+    });
+
+    let collected = '';
+    await streamChat({
+      modelOption: model,
+      messages: [{ role: 'user', content: 'Reply with exact text: OFFLINE_OK' }],
+      systemInstruction: 'You are a concise test assistant. Reply briefly.',
+      settings: { ...settings, autoFailover: false },
+      apiKeys: { openrouter: '', groq: '', cerebras: '', gemini: '' },
+      onToken: (tok) => {
+        collected += tok;
+        setTestResult({
+          modelId: model.id,
+          ok: true,
+          message: collected.trim() || 'Streaming...',
+        });
+      },
+      onDone: (full) => {
+        setTestingModelId(null);
+        const text = full.trim() || collected.trim() || 'Empty response';
+        setTestResult({
+          modelId: model.id,
+          ok: true,
+          message: `Verified offline response: "${text.slice(0, 140)}"`,
+        });
+      },
+      onError: (err) => {
+        setTestingModelId(null);
+        setTestResult({
+          modelId: model.id,
+          ok: false,
+          message: err.message,
+        });
+      },
+    });
   };
 
   return (
@@ -492,6 +549,21 @@ export function LocalModelManagerModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-6">
+          {testResult && (
+            <div
+              className={`p-3 rounded-xl border text-xs ${
+                testResult.ok
+                  ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200'
+                  : 'bg-rose-950/40 border-rose-500/40 text-rose-200'
+              }`}
+            >
+              <div className="font-semibold mb-0.5">
+                Offline Test ({testResult.modelId})
+              </div>
+              <div className="font-mono text-[11px] break-words">{testResult.message}</div>
+            </div>
+          )}
+
           {/* Section A: Ollama Local Bridge */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -595,6 +667,23 @@ export function LocalModelManagerModal({
                         <span>{copiedCmd === cmd ? 'Copied' : 'Copy pull'}</span>
                       </button>
                       <button
+                        disabled={testingModelId !== null || !ollamaStatus.online}
+                        onClick={() => runOfflineTest(m)}
+                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#282a2c] hover:bg-[#333538] disabled:opacity-40 text-xs text-emerald-300 cursor-pointer"
+                        title={
+                          ollamaStatus.online
+                            ? 'Test this Ollama model offline'
+                            : 'Start Ollama first to test'
+                        }
+                      >
+                        {testingModelId === m.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5" />
+                        )}
+                        <span>Test</span>
+                      </button>
+                      <button
                         onClick={() => {
                           onSelectModel(m.id);
                           onClose();
@@ -636,7 +725,7 @@ export function LocalModelManagerModal({
 
             {!webllmStatus.supported && (
               <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 text-xs text-amber-200">
-                Your browser does not expose WebGPU (navigator.gpu). Use Chrome/Edge 113+ on a WebGPU-capable GPU, or use Ollama / Online Puter.js models.
+                Your browser does not expose WebGPU (navigator.gpu). Use Chrome/Edge 113+ on a WebGPU-capable GPU, or use Ollama / Pollinations Free Unlimited.
               </div>
             )}
 
@@ -696,6 +785,19 @@ export function LocalModelManagerModal({
                       >
                         <Download className="w-3.5 h-3.5 text-[#8ab4f8]" />
                         <span>{isLoaded ? 'Ready' : isCached ? 'Load Cached' : 'Download'}</span>
+                      </button>
+                      <button
+                        disabled={testingModelId !== null || !webllmStatus.supported}
+                        onClick={() => runOfflineTest(m)}
+                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#282a2c] hover:bg-[#333538] disabled:opacity-40 text-xs text-emerald-300 cursor-pointer"
+                        title="Test this WebGPU model offline"
+                      >
+                        {testingModelId === m.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5" />
+                        )}
+                        <span>Test</span>
                       </button>
                       <button
                         onClick={() => {
