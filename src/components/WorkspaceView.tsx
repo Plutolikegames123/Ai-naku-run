@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Code2,
   FolderArchive,
@@ -15,51 +16,70 @@ import {
   Square,
   Wrench,
   AlertTriangle,
-  Trash2,
-  Copy,
   FileCode2,
   X,
+  GitFork,
+  Share2,
+  Smartphone,
+  Settings,
 } from 'lucide-react';
 import {
+  ApkConfig,
   ChatAttachment,
+  GitHubAuthState,
   ModelOption,
   Project,
+  ProjectGitHubMeta,
   RuntimeError,
+  VersionSnapshot,
+  WorkspaceTab,
 } from '../types/studio';
 import { MODEL_CATALOG } from '../data/models';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { PreviewPane } from './PreviewPane';
+import { SharePanel } from './SharePanel';
+import { PublishApkPanel } from './PublishApkPanel';
+import { VersionsPanel } from './VersionsPanel';
+import { GitHubPanel } from './GitHubPanel';
 import { formatDuration } from '../services/fileParser';
 
 interface WorkspaceViewProps {
   project: Project;
   activeModel: ModelOption;
+  githubAuth: GitHubAuthState;
   isStreaming: boolean;
   streamingText: string;
   streamingStartTime: number | null;
-  activeTab: 'chat' | 'preview' | 'code';
+  activeTab: WorkspaceTab;
   runtimeErrors: RuntimeError[];
-  onSetTab: (tab: 'chat' | 'preview' | 'code') => void;
+  onSetTab: (tab: WorkspaceTab) => void;
   onBackToWelcome: () => void;
   onSelectModel: (modelId: string) => void;
   onSendMessage: (content: string, attachments: ChatAttachment[]) => void;
   onStopStreaming: () => void;
   onUpdateFile: (path: string, content: string) => void;
   onCreateFile: (path: string) => void;
+  onInjectFiles: (newFiles: Record<string, string>, label: string) => Record<string, string>;
   onReportError: (err: RuntimeError) => void;
   onClearErrors: () => void;
   onFixErrors: () => void;
   onExportHtml: () => void;
   onExportZip: () => void;
-  onOpenPublish: () => void;
   onOpenSettings: () => void;
-  onDuplicateProject: () => void;
-  onDeleteProject: () => void;
+  onRemixProject: () => void;
+  onUpdateGitHubAuth: (auth: GitHubAuthState) => void;
+  onUpdateProjectGitHub: (meta: ProjectGitHubMeta) => void;
+  onApplyPulledFiles: (files: Record<string, string>, sha: string) => void;
+  onSaveApkConfig: (cfg: ApkConfig) => void;
+  onCreateSnapshot: (label: string, commitSha?: string) => void;
+  onRestoreSnapshot: (snap: VersionSnapshot) => void;
+  onToast: (msg: string) => void;
 }
 
 export function WorkspaceView({
   project,
   activeModel,
+  githubAuth,
   isStreaming,
   streamingText,
   streamingStartTime,
@@ -72,21 +92,27 @@ export function WorkspaceView({
   onStopStreaming,
   onUpdateFile,
   onCreateFile,
+  onInjectFiles,
   onReportError,
   onClearErrors,
   onFixErrors,
   onExportHtml,
   onExportZip,
-  onOpenPublish,
   onOpenSettings,
-  onDuplicateProject,
-  onDeleteProject,
+  onRemixProject,
+  onUpdateGitHubAuth,
+  onUpdateProjectGitHub,
+  onApplyPulledFiles,
+  onSaveApkConfig,
+  onCreateSnapshot,
+  onRestoreSnapshot,
+  onToast,
 }: WorkspaceViewProps) {
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<string, boolean>>({});
   const [showModelDropdown, setShowModelDropdown] = useState(false);
-  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showBottomSheet, setShowBottomSheet] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [selectedCodeFile, setSelectedCodeFile] = useState<string>(
     () => Object.keys(project.files)[0] || 'src/App.tsx'
@@ -98,6 +124,7 @@ export function WorkspaceView({
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const tabsScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const fileKeys = Object.keys(project.files);
@@ -176,6 +203,10 @@ export function WorkspaceView({
     }
   };
 
+  const scrollTabs = (dir: -1 | 1) => {
+    tabsScrollRef.current?.scrollBy({ left: dir * 140, behavior: 'smooth' });
+  };
+
   const statusModelLabel = isStreaming
     ? `${activeModel.name} (${activeModel.providerLabel})`
     : latestAction?.modelName || `${activeModel.name} (${activeModel.providerLabel})`;
@@ -186,8 +217,67 @@ export function WorkspaceView({
 
   const fileList = Object.keys(project.files);
 
+  const pillTabs: { id: WorkspaceTab; label: string; dotColor?: string }[] = [
+    { id: 'chat', label: 'Chat' },
+    { id: 'share', label: 'Share' },
+    { id: 'publish', label: 'Publish', dotColor: 'bg-emerald-400' },
+    { id: 'versions', label: 'Versions' },
+    { id: 'github', label: 'GitHub', dotColor: 'bg-[#8ab4f8]' },
+  ];
+
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#131314] relative">
+      {/* Horizontal Workspace Pill Tabs Bar (matching AI Studio screenshots) */}
+      <div className="h-11 px-2 sm:px-4 bg-[#131314] border-b border-[#3c4043]/60 flex items-center justify-between gap-2 shrink-0">
+        <button
+          onClick={() => scrollTabs(-1)}
+          className="p-1 rounded-full text-[#9aa0a6] hover:text-white hover:bg-[#1e1f20] cursor-pointer shrink-0"
+          title="Scroll tabs left"
+        >
+          <ChevronLeft className="w-4 h-4" />
+        </button>
+
+        <div
+          ref={tabsScrollRef}
+          className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1"
+        >
+          {pillTabs.map((t) => {
+            const isActive = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => onSetTab(t.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isActive
+                    ? 'bg-[#282a2c] text-white border border-[#5f6368]'
+                    : 'bg-[#1e1f20] text-[#c4c7c5] hover:text-white border border-[#3c4043]/70'
+                }`}
+              >
+                {t.dotColor && <span className={`w-1.5 h-1.5 rounded-full ${t.dotColor}`} />}
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            onClick={() => scrollTabs(1)}
+            className="p-1 rounded-full text-[#9aa0a6] hover:text-white hover:bg-[#1e1f20] cursor-pointer"
+            title="Scroll tabs right"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+          <button
+            onClick={activeTab === 'chat' ? onBackToWelcome : () => onSetTab('chat')}
+            className="p-1 rounded-full text-[#9aa0a6] hover:text-white hover:bg-[#1e1f20] cursor-pointer"
+            title={activeTab === 'chat' ? 'Close project' : 'Back to Chat'}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
       {/* Main Content Area */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* CHAT PANE */}
@@ -459,7 +549,7 @@ export function WorkspaceView({
                             }}
                             className="text-[11px] text-[#8ab4f8] hover:underline cursor-pointer"
                           >
-                            Online & Local Settings
+                            Online &amp; Local Settings
                           </button>
                         </div>
                         <div className="max-h-60 overflow-y-auto space-y-0.5">
@@ -544,7 +634,6 @@ export function WorkspaceView({
         {/* CODE INSPECTOR PANE */}
         {activeTab === 'code' && (
           <div className="flex-1 flex min-h-0 bg-[#131314]">
-            {/* File Explorer */}
             <div className="w-56 sm:w-64 border-r border-[#3c4043] bg-[#1e1f20] flex flex-col shrink-0">
               <div className="h-11 px-3 border-b border-[#3c4043] flex items-center justify-between">
                 <span className="text-xs font-medium text-[#c4c7c5]">
@@ -597,7 +686,6 @@ export function WorkspaceView({
               </div>
             </div>
 
-            {/* Editor */}
             <div className="flex-1 flex flex-col min-w-0">
               <div className="h-11 px-4 border-b border-[#3c4043] bg-[#1e1f20] flex items-center justify-between">
                 <span className="font-mono text-xs text-[#e3e3e3] truncate">
@@ -619,6 +707,53 @@ export function WorkspaceView({
             </div>
           </div>
         )}
+
+        {/* SHARE PANE */}
+        {activeTab === 'share' && (
+          <SharePanel
+            project={project}
+            onDownloadHtml={onExportHtml}
+            onDownloadZip={onExportZip}
+            onToast={onToast}
+          />
+        )}
+
+        {/* PUBLISH & CONVERT TO APK PANE */}
+        {activeTab === 'publish' && (
+          <PublishApkPanel
+            project={project}
+            onSaveApkConfig={onSaveApkConfig}
+            onInjectFiles={(newFiles, label) => onInjectFiles(newFiles, label)}
+            onDownloadSingleHtml={onExportHtml}
+            onGoToGitHub={() => onSetTab('github')}
+            onToast={onToast}
+          />
+        )}
+
+        {/* VERSIONS PANE */}
+        {activeTab === 'versions' && (
+          <VersionsPanel
+            project={project}
+            onCreateSnapshot={(label) => onCreateSnapshot(label)}
+            onRestoreSnapshot={onRestoreSnapshot}
+          />
+        )}
+
+        {/* GITHUB SYNC & COMMIT PANE */}
+        {activeTab === 'github' && (
+          <GitHubPanel
+            project={project}
+            githubAuth={githubAuth}
+            onUpdateGitHubAuth={onUpdateGitHubAuth}
+            onUpdateProjectGitHub={onUpdateProjectGitHub}
+            onApplyPulledFiles={onApplyPulledFiles}
+            onIncludeApkWorkflow={(yml) =>
+              onInjectFiles({ '.github/workflows/build-apk.yml': yml }, 'Added APK GitHub workflow')
+            }
+            onRecordVersionCommit={(sha, label) => onCreateSnapshot(label, sha)}
+            onToast={onToast}
+          />
+        )}
       </div>
 
       {/* Google AI Studio Bottom Bar */}
@@ -631,7 +766,7 @@ export function WorkspaceView({
           <ArrowLeft className="w-4 h-4" />
         </button>
 
-        {/* Segmented Toggle: Chat | Preview (plus subtle Code icon) */}
+        {/* Segmented Toggle: Chat | Preview */}
         <div className="flex items-center gap-1 p-1 rounded-full bg-[#131314] border border-[#3c4043]">
           <button
             onClick={() => onSetTab('chat')}
@@ -663,20 +798,20 @@ export function WorkspaceView({
           <button
             onClick={() => {
               setShowExportMenu((v) => !v);
-              setShowMoreMenu(false);
+              setShowBottomSheet(false);
             }}
             className="p-2 rounded-full text-[#c4c7c5] hover:text-white hover:bg-[#282a2c] transition-colors cursor-pointer"
-            title="Export & Files"
+            title="Files & Export"
           >
             <FolderArchive className="w-4 h-4" />
           </button>
           <button
             onClick={() => {
-              setShowMoreMenu((v) => !v);
+              setShowBottomSheet(true);
               setShowExportMenu(false);
             }}
             className="p-2 rounded-full text-[#c4c7c5] hover:text-white hover:bg-[#282a2c] transition-colors cursor-pointer"
-            title="More options"
+            title="Actions menu"
           >
             <MoreHorizontal className="w-4 h-4" />
           </button>
@@ -715,53 +850,95 @@ export function WorkspaceView({
               </button>
               <button
                 onClick={() => {
-                  onOpenPublish();
+                  onSetTab('publish');
                   setShowExportMenu(false);
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs text-[#e3e3e3] hover:bg-[#1e1f20] cursor-pointer"
               >
                 <Globe className="w-4 h-4 text-purple-400" />
-                <span>Publish for Free</span>
-              </button>
-            </div>
-          )}
-
-          {showMoreMenu && (
-            <div className="absolute right-0 bottom-12 w-48 bg-[#282a2c] border border-[#3c4043] rounded-xl p-1.5 shadow-2xl z-40">
-              <button
-                onClick={() => {
-                  onDuplicateProject();
-                  setShowMoreMenu(false);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs text-[#e3e3e3] hover:bg-[#1e1f20] cursor-pointer"
-              >
-                <Copy className="w-4 h-4 text-[#9aa0a6]" />
-                <span>Duplicate App</span>
-              </button>
-              <button
-                onClick={() => {
-                  onOpenSettings();
-                  setShowMoreMenu(false);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs text-[#e3e3e3] hover:bg-[#1e1f20] cursor-pointer"
-              >
-                <Wrench className="w-4 h-4 text-[#9aa0a6]" />
-                <span>Framework & AI Settings</span>
-              </button>
-              <button
-                onClick={() => {
-                  onDeleteProject();
-                  setShowMoreMenu(false);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>Delete App</span>
+                <span>Convert to APK / Publish</span>
               </button>
             </div>
           )}
         </div>
       </div>
+
+      {/* 2x2 Bottom Sheet Menu (Remix, Sharing, Publish, Settings) */}
+      {showBottomSheet && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-4"
+          onClick={() => setShowBottomSheet(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-[#1e1f20] border border-[#3c4043] rounded-3xl p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#9aa0a6]">Workspace Actions</span>
+              <button
+                onClick={() => setShowBottomSheet(false)}
+                className="p-1 rounded-full text-[#9aa0a6] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                onClick={() => {
+                  setShowBottomSheet(false);
+                  onRemixProject();
+                }}
+                className="aspect-square rounded-2xl bg-[#282a2c] hover:bg-[#333538] border border-[#3c4043] flex flex-col items-center justify-center gap-2.5 p-4 transition-colors cursor-pointer"
+              >
+                <div className="w-10 h-10 rounded-full bg-[#131314] flex items-center justify-center">
+                  <GitFork className="w-5 h-5 text-[#8ab4f8]" />
+                </div>
+                <span className="text-xs font-medium text-white">Remix</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setShowBottomSheet(false);
+                  onSetTab('share');
+                }}
+                className="aspect-square rounded-2xl bg-[#282a2c] hover:bg-[#333538] border border-[#3c4043] flex flex-col items-center justify-center gap-2.5 p-4 transition-colors cursor-pointer"
+              >
+                <div className="w-10 h-10 rounded-full bg-[#131314] flex items-center justify-center">
+                  <Share2 className="w-5 h-5 text-purple-400" />
+                </div>
+                <span className="text-xs font-medium text-white">Sharing</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setShowBottomSheet(false);
+                  onSetTab('publish');
+                }}
+                className="aspect-square rounded-2xl bg-[#282a2c] hover:bg-[#333538] border border-[#3c4043] flex flex-col items-center justify-center gap-2.5 p-4 transition-colors cursor-pointer"
+              >
+                <div className="w-10 h-10 rounded-full bg-[#131314] flex items-center justify-center">
+                  <Smartphone className="w-5 h-5 text-emerald-400" />
+                </div>
+                <span className="text-xs font-medium text-white">Publish</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setShowBottomSheet(false);
+                  onOpenSettings();
+                }}
+                className="aspect-square rounded-2xl bg-[#282a2c] hover:bg-[#333538] border border-[#3c4043] flex flex-col items-center justify-center gap-2.5 p-4 transition-colors cursor-pointer"
+              >
+                <div className="w-10 h-10 rounded-full bg-[#131314] flex items-center justify-center">
+                  <Settings className="w-5 h-5 text-amber-400" />
+                </div>
+                <span className="text-xs font-medium text-white">Settings</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

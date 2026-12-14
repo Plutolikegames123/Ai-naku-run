@@ -191,7 +191,11 @@ export function PreviewPane({
       )}
 
       {/* Iframe container */}
-      <div className="flex-1 min-h-0 flex items-center justify-center overflow-auto bg-[#0b0c0f] p-0 sm:p-0">
+      <div
+        className={`flex-1 min-h-0 flex items-center justify-center overflow-auto bg-[#0b0c0f] ${
+          viewport === 'desktop' ? 'p-0' : 'p-4'
+        }`}
+      >
         <iframe
           key={reloadNonce}
           title="NEON Studio Live Preview"

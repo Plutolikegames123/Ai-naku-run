@@ -4,23 +4,30 @@ import { createPreloadedDemoProject, GALLERY_TEMPLATES } from './data/templates'
 import {
   ActionHistoryEntry,
   ApiKeys,
+  ApkConfig,
   ChatAttachment,
   ChatMessage,
   FrameworkId,
   GalleryTemplate,
+  GitHubAuthState,
   ModelOption,
   Project,
+  ProjectGitHubMeta,
   RuntimeError,
   SidebarSection,
   StudioSettings,
+  VersionSnapshot,
+  WorkspaceTab,
 } from './types/studio';
 import {
   loadActiveProjectId,
   loadApiKeys,
+  loadGitHubAuth,
   loadProjectsFromStorage,
   loadSettings,
   saveActiveProjectId,
   saveApiKeys,
+  saveGitHubAuth,
   saveProjectsToStorage,
   saveSettings,
 } from './services/storage';
@@ -46,15 +53,63 @@ import {
 } from './components/Modals';
 import { ExploreViews } from './components/ExploreViews';
 
+function decodeSharedProjectFromHash(): Project | null {
+  try {
+    const hash = window.location.hash;
+    if (!hash.startsWith('#share=')) return null;
+    const rawB64 = hash.slice(7).replace(/-/g, '+').replace(/_/g, '/');
+    const pad = rawB64.length % 4 ? '='.repeat(4 - (rawB64.length % 4)) : '';
+    const bin = atob(rawB64 + pad);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    const json = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(json) as {
+      title?: string;
+      framework?: FrameworkId;
+      files?: Record<string, string>;
+    };
+    if (!parsed.files || typeof parsed.files !== 'object') return null;
+    const now = Date.now();
+    return {
+      id: `shared-${now}`,
+      title: parsed.title ? `${parsed.title} (Shared)` : 'Shared App',
+      framework: parsed.framework || 'react',
+      createdAt: now,
+      updatedAt: now,
+      files: parsed.files,
+      messages: [
+        {
+          id: `msg-${now}`,
+          role: 'assistant',
+          modelName: 'NEON Share',
+          content: `Loaded shared app **${parsed.title || 'App'}** (${Object.keys(parsed.files).length} files). Click **Preview** to run or **Remix** to fork.`,
+          timestamp: now,
+        },
+      ],
+      actionHistory: [],
+      versions: [
+        {
+          id: `ver-${now}`,
+          timestamp: now,
+          label: 'Imported from Share Link',
+          files: { ...parsed.files },
+        },
+      ],
+    };
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<SidebarSection>('playground');
-  const [workspaceTab, setWorkspaceTab] = useState<'chat' | 'preview' | 'code'>('chat');
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('chat');
   const [hydrated, setHydrated] = useState(false);
 
   const [settings, setSettings] = useState<StudioSettings>(() => loadSettings());
   const [apiKeys, setApiKeys] = useState<ApiKeys>(() => loadApiKeys());
+  const [githubAuth, setGithubAuth] = useState<GitHubAuthState>(() => loadGitHubAuth());
 
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
@@ -102,27 +157,51 @@ export default function App() {
     ]);
   }, []);
 
-  // Hydrate projects on mount
+  // Hydrate projects on mount (plus #share= hash support)
   useEffect(() => {
     let mounted = true;
     (async () => {
+      const shared = decodeSharedProjectFromHash();
       const loaded = await loadProjectsFromStorage();
       if (!mounted) return;
-      if (loaded.length === 0) {
-        const demo = createPreloadedDemoProject();
-        setProjects([demo]);
-        setActiveProjectId(demo.id);
-        await saveProjectsToStorage([demo]);
-        saveActiveProjectId(demo.id);
+
+      let nextProjects = loaded;
+      if (nextProjects.length === 0) {
+        nextProjects = [createPreloadedDemoProject()];
       } else {
-        setProjects(loaded);
+        // Ensure existing demo project gets pre-filled GitHub config if missing
+        nextProjects = nextProjects.map((p) =>
+          p.id === 'demo-squishy-target-rush' && !p.github
+            ? {
+                ...p,
+                github: {
+                  owner: 'Plutolikegames123',
+                  repo: 'Ai-naku-run',
+                  branch: 'main',
+                  lastSyncedAt: p.updatedAt,
+                },
+              }
+            : p
+        );
+      }
+
+      if (shared) {
+        nextProjects = [shared, ...nextProjects];
+        setProjects(nextProjects);
+        setActiveProjectId(shared.id);
+        setWorkspaceTab('preview');
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      } else {
+        setProjects(nextProjects);
         const savedId = loadActiveProjectId();
-        if (savedId && loaded.some((p) => p.id === savedId)) {
+        if (savedId && nextProjects.some((p) => p.id === savedId)) {
           setActiveProjectId(savedId);
         } else {
-          setActiveProjectId(loaded[0].id);
+          setActiveProjectId(nextProjects[0].id);
         }
       }
+
+      await saveProjectsToStorage(nextProjects);
       setHydrated(true);
     })();
     return () => {
@@ -184,10 +263,13 @@ export default function App() {
     [showToast]
   );
 
+  const updateGitHubAuth = useCallback((next: GitHubAuthState) => {
+    setGithubAuth(next);
+    saveGitHubAuth(next);
+  }, []);
+
   const mutateProject = useCallback((projectId: string, updater: (p: Project) => Project) => {
-    setProjects((prev) =>
-      prev.map((p) => (p.id === projectId ? updater(p) : p))
-    );
+    setProjects((prev) => prev.map((p) => (p.id === projectId ? updater(p) : p)));
   }, []);
 
   const runAiTurn = useCallback(
@@ -288,11 +370,28 @@ export default function App() {
                   ]
                 : p.actionHistory;
 
+            const nextVersions: VersionSnapshot[] =
+              editedKeys.length > 0
+                ? [
+                    ...(p.versions || []),
+                    {
+                      id: `ver-${endTs}`,
+                      timestamp: endTs,
+                      label: isErrorFix
+                        ? `Auto-fix (${editedKeys.length} files)`
+                        : `${chosenModel.name} edit (${editedKeys.length} files)`,
+                      files: nextFiles,
+                      modelName: chosenModel.name,
+                    },
+                  ]
+                : p.versions || [];
+
             return {
               ...p,
               files: nextFiles,
               messages: [...p.messages, assistantMsg],
               actionHistory: nextActionHistory,
+              versions: nextVersions,
               updatedAt: endTs,
             };
           });
@@ -336,7 +435,16 @@ export default function App() {
         },
       });
     },
-    [isStreaming, activeModel, settings, apiKeys, mutateProject, updateSettings, addNotification, showToast]
+    [
+      isStreaming,
+      activeModel,
+      settings,
+      apiKeys,
+      mutateProject,
+      updateSettings,
+      addNotification,
+      showToast,
+    ]
   );
 
   // Create a new project from Welcome Screen prompt
@@ -360,6 +468,12 @@ export default function App() {
         files: {},
         messages: [],
         actionHistory: [],
+        versions: [],
+        github: {
+          owner: githubAuth.username || 'Plutolikegames123',
+          repo: 'Ai-naku-run',
+          branch: 'main',
+        },
       };
 
       setProjects((prev) => [newProj, ...prev]);
@@ -369,7 +483,7 @@ export default function App() {
       setRuntimeErrors([]);
       runAiTurn(newProj, prompt, attachments);
     },
-    [settings.defaultFramework, runAiTurn]
+    [settings.defaultFramework, githubAuth.username, runAiTurn]
   );
 
   const handleUseTemplate = useCallback(
@@ -384,6 +498,19 @@ export default function App() {
         createdAt: now,
         updatedAt: now,
         files: { ...tpl.files },
+        github: {
+          owner: githubAuth.username || 'Plutolikegames123',
+          repo: 'Ai-naku-run',
+          branch: 'main',
+        },
+        versions: [
+          {
+            id: `ver-${now}`,
+            timestamp: now,
+            label: `Loaded from ${tpl.title} template`,
+            files: { ...tpl.files },
+          },
+        ],
         actionHistory: [
           {
             id: `act-${now}`,
@@ -418,7 +545,7 @@ export default function App() {
       setWorkspaceTab('preview');
       setRuntimeErrors([]);
     },
-    []
+    [githubAuth.username]
   );
 
   const handleDuplicateProject = useCallback(
@@ -429,15 +556,24 @@ export default function App() {
       const copy: Project = {
         ...orig,
         id: `proj-${now}`,
-        title: `${orig.title} (Copy)`,
+        title: `${orig.title} (Remix)`,
         createdAt: now,
         updatedAt: now,
         files: { ...orig.files },
+        versions: [
+          {
+            id: `ver-${now}`,
+            timestamp: now,
+            label: `Remixed from ${orig.title}`,
+            files: { ...orig.files },
+          },
+        ],
       };
       setProjects((prev) => [copy, ...prev]);
       setActiveProjectId(copy.id);
       setActiveSection('playground');
-      showToast('App duplicated');
+      setWorkspaceTab('chat');
+      showToast('Project remixed into new workspace');
     },
     [projects, showToast]
   );
@@ -471,24 +607,16 @@ export default function App() {
     runAiTurn(activeProject, fixPrompt, [], true);
   }, [activeProject, runtimeErrors, isStreaming, runAiTurn]);
 
-  const handleReportError = useCallback(
-    (err: RuntimeError) => {
-      setRuntimeErrors((prev) => {
-        if (prev.some((p) => p.message === err.message)) return prev;
-        return [err, ...prev].slice(0, 8);
-      });
-    },
-    []
-  );
+  const handleReportError = useCallback((err: RuntimeError) => {
+    setRuntimeErrors((prev) => {
+      if (prev.some((p) => p.message === err.message)) return prev;
+      return [err, ...prev].slice(0, 8);
+    });
+  }, []);
 
   // Optional auto-fix trigger when enabled in settings
   useEffect(() => {
-    if (
-      settings.autoFixErrors &&
-      runtimeErrors.length > 0 &&
-      activeProject &&
-      !isStreaming
-    ) {
+    if (settings.autoFixErrors && runtimeErrors.length > 0 && activeProject && !isStreaming) {
       const signature = `${activeProject.id}:${runtimeErrors[0].message}`;
       if (autoFixAttemptedRef.current !== signature) {
         autoFixAttemptedRef.current = signature;
@@ -558,7 +686,14 @@ export default function App() {
             setActiveSection('playground');
           }}
           onOpenSettings={() => setShowSettingsModal(true)}
-          onOpenPublish={() => setShowPublishModal(true)}
+          onOpenPublish={() => {
+            if (activeProject) {
+              setActiveSection('playground');
+              setWorkspaceTab('publish');
+            } else {
+              setShowPublishModal(true);
+            }
+          }}
         />
 
         {activeSection !== 'playground' ? (
@@ -589,6 +724,7 @@ export default function App() {
           <WorkspaceView
             project={activeProject}
             activeModel={activeModel}
+            githubAuth={githubAuth}
             isStreaming={isStreaming}
             streamingText={streamingText}
             streamingStartTime={streamingStartTime}
@@ -613,6 +749,25 @@ export default function App() {
                 updatedAt: Date.now(),
               }));
             }}
+            onInjectFiles={(newFiles, label) => {
+              const merged = { ...activeProject.files, ...newFiles };
+              const now = Date.now();
+              mutateProject(activeProject.id, (p) => ({
+                ...p,
+                files: { ...p.files, ...newFiles },
+                versions: [
+                  ...(p.versions || []),
+                  {
+                    id: `ver-${now}`,
+                    timestamp: now,
+                    label,
+                    files: { ...p.files, ...newFiles },
+                  },
+                ],
+                updatedAt: now,
+              }));
+              return merged;
+            }}
             onReportError={handleReportError}
             onClearErrors={() => setRuntimeErrors([])}
             onFixErrors={handleFixErrors}
@@ -624,10 +779,61 @@ export default function App() {
               exportProjectZip(activeProject);
               showToast('Downloaded project ZIP');
             }}
-            onOpenPublish={() => setShowPublishModal(true)}
             onOpenSettings={() => setShowSettingsModal(true)}
-            onDuplicateProject={() => handleDuplicateProject(activeProject.id)}
-            onDeleteProject={() => handleDeleteProject(activeProject.id)}
+            onRemixProject={() => handleDuplicateProject(activeProject.id)}
+            onUpdateGitHubAuth={updateGitHubAuth}
+            onUpdateProjectGitHub={(meta: ProjectGitHubMeta) => {
+              mutateProject(activeProject.id, (p) => ({ ...p, github: meta }));
+            }}
+            onApplyPulledFiles={(pulledFiles, sha) => {
+              const now = Date.now();
+              mutateProject(activeProject.id, (p) => ({
+                ...p,
+                files: pulledFiles,
+                versions: [
+                  ...(p.versions || []),
+                  {
+                    id: `ver-${now}`,
+                    timestamp: now,
+                    label: `Pulled from GitHub (${sha.slice(0, 7)})`,
+                    files: pulledFiles,
+                    commitSha: sha,
+                  },
+                ],
+                updatedAt: now,
+              }));
+            }}
+            onSaveApkConfig={(cfg: ApkConfig) => {
+              mutateProject(activeProject.id, (p) => ({ ...p, apkConfig: cfg }));
+            }}
+            onCreateSnapshot={(label, commitSha) => {
+              const now = Date.now();
+              mutateProject(activeProject.id, (p) => ({
+                ...p,
+                versions: [
+                  ...(p.versions || []),
+                  {
+                    id: `ver-${now}`,
+                    timestamp: now,
+                    label,
+                    files: { ...p.files },
+                    commitSha,
+                  },
+                ],
+              }));
+              showToast(`Saved snapshot: ${label}`);
+            }}
+            onRestoreSnapshot={(snap: VersionSnapshot) => {
+              const now = Date.now();
+              mutateProject(activeProject.id, (p) => ({
+                ...p,
+                files: { ...snap.files },
+                updatedAt: now,
+              }));
+              setRuntimeErrors([]);
+              showToast(`Restored "${snap.label}"`);
+            }}
+            onToast={showToast}
           />
         ) : (
           <WelcomeScreen

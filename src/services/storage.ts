@@ -1,4 +1,4 @@
-import { ApiKeys, Project, StudioSettings } from '../types/studio';
+import { ApiKeys, GitHubAuthState, Project, StudioSettings } from '../types/studio';
 import { DEFAULT_SYSTEM_INSTRUCTION } from '../data/models';
 
 const DB_NAME = 'neon_studio_db';
@@ -9,6 +9,7 @@ const LS_PROJECTS_FALLBACK = 'neon_studio_projects_v1';
 const LS_ACTIVE_PROJECT = 'neon_studio_active_project_v1';
 const LS_SETTINGS = 'neon_studio_settings_v1';
 const LS_API_KEYS = 'neon_studio_api_keys_v1';
+const LS_GITHUB_AUTH = 'neon_studio_github_auth_v1';
 
 export const DEFAULT_SETTINGS: StudioSettings = {
   activeModelId: 'claude-sonnet-4',
@@ -24,6 +25,12 @@ export const DEFAULT_API_KEYS: ApiKeys = {
   groq: '',
   cerebras: '',
   gemini: '',
+};
+
+export const DEFAULT_GITHUB_AUTH: GitHubAuthState = {
+  token: '',
+  username: 'Plutolikegames123',
+  avatarUrl: '',
 };
 
 function openDB(): Promise<IDBDatabase> {
@@ -154,6 +161,26 @@ export function loadApiKeys(): ApiKeys {
 export function saveApiKeys(keys: ApiKeys): void {
   try {
     localStorage.setItem(LS_API_KEYS, JSON.stringify(keys));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadGitHubAuth(): GitHubAuthState {
+  try {
+    const raw = localStorage.getItem(LS_GITHUB_AUTH);
+    if (raw) {
+      return { ...DEFAULT_GITHUB_AUTH, ...JSON.parse(raw) };
+    }
+  } catch {
+    // ignore
+  }
+  return { ...DEFAULT_GITHUB_AUTH };
+}
+
+export function saveGitHubAuth(auth: GitHubAuthState): void {
+  try {
+    localStorage.setItem(LS_GITHUB_AUTH, JSON.stringify(auth));
   } catch {
     // ignore
   }

@@ -1001,6 +1001,30 @@ export function createPreloadedDemoProject(): Project {
     createdAt: now - 125000,
     updatedAt: now - 4000,
     files: { ...SQUISHY_TARGET_RUSH_FILES },
+    github: {
+      owner: 'Plutolikegames123',
+      repo: 'Ai-naku-run',
+      branch: 'main',
+      lastSyncedAt: now - 4000,
+    },
+    apkConfig: {
+      appName: 'Squishy Target Rush',
+      packageId: 'com.plutolikegames.squishyrush',
+      versionName: '1.0.0',
+      versionCode: 1,
+      orientation: 'landscape',
+      themeColor: '#0e111a',
+      wrapperMode: 'capacitor',
+    },
+    versions: [
+      {
+        id: 'ver-demo-1',
+        timestamp: now - 4000,
+        label: 'Initial 10-Second Target Shooter build',
+        files: { ...SQUISHY_TARGET_RUSH_FILES },
+        modelName: 'Claude Sonnet 4',
+      },
+    ],
     actionHistory: [
       {
         id: 'act-demo-1',

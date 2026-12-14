@@ -11,6 +11,15 @@ export type ModelCategory = 'online' | 'local';
 
 export type FrameworkId = 'react' | 'canvas2d' | 'threejs' | 'vanilla';
 
+export type WorkspaceTab =
+  | 'chat'
+  | 'preview'
+  | 'code'
+  | 'share'
+  | 'publish'
+  | 'versions'
+  | 'github';
+
 export interface ModelOption {
   id: string;
   name: string;
@@ -60,6 +69,34 @@ export interface ChatMessage {
   isErrorFix?: boolean;
 }
 
+export interface VersionSnapshot {
+  id: string;
+  timestamp: number;
+  label: string;
+  files: Record<string, string>;
+  commitSha?: string;
+  modelName?: string;
+}
+
+export interface ProjectGitHubMeta {
+  owner: string;
+  repo: string;
+  branch: string;
+  lastSyncedSha?: string;
+  lastSyncedAt?: number;
+}
+
+export interface ApkConfig {
+  appName: string;
+  packageId: string;
+  versionName: string;
+  versionCode: number;
+  orientation: 'portrait' | 'landscape';
+  themeColor: string;
+  wrapperMode: 'capacitor' | 'cordova' | 'pwa';
+  iconDataUrl?: string;
+}
+
 export interface Project {
   id: string;
   title: string;
@@ -70,6 +107,9 @@ export interface Project {
   files: Record<string, string>;
   messages: ChatMessage[];
   actionHistory: ActionHistoryEntry[];
+  versions?: VersionSnapshot[];
+  github?: ProjectGitHubMeta;
+  apkConfig?: ApkConfig;
   customInstruction?: string;
 }
 
@@ -78,6 +118,12 @@ export interface ApiKeys {
   groq: string;
   cerebras: string;
   gemini: string;
+}
+
+export interface GitHubAuthState {
+  token: string;
+  username: string;
+  avatarUrl: string;
 }
 
 export interface StudioSettings {
