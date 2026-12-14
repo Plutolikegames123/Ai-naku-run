@@ -1,0 +1,6 @@
+{
+  "name": "NEON Studio",
+  "description": "Build, test, debug, preview, export, and publish apps and 2D/3D games with online and downloadable local AI models.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
